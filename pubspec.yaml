@@ -1,0 +1,58 @@
+name: hungeri_rider_app
+description: Hungeri Food Delivery — Rider App
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.10.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # State management & navigation
+  get: ^4.6.6
+
+  # Networking
+  http: ^1.2.1
+  connectivity_plus: ^6.0.3
+  device_info_plus: ^10.1.0
+
+  # Local storage
+  shared_preferences: ^2.2.3
+  flutter_secure_storage: ^9.0.0
+
+  # UI
+  flutter_screenutil: ^5.9.0
+  cached_network_image: ^3.3.1
+
+  # Utilities
+  intl: ^0.19.0
+  url_launcher: ^6.3.0
+  pusher_channels_flutter: ^2.4.0
+  firebase_messaging: ^16.7.1
+  firebase_core: ^4.15.2
+  flutter_svg: ^2.3.0
+  flutter_local_notifications: ^22.3.3
+
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/
+  fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Poppins-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Poppins-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700

@@ -1,0 +1,516 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import '../models/order_model.dart';
+import '../services/api_service.dart';
+import '../services/push_service.dart';
+import '../services/pusher_service.dart';
+import '../services/session_service.dart';
+import '../utils/app_constants.dart';
+import '../utils/app_routes.dart';
+import '../utils/app_snackbar.dart';
+import '../utils/money.dart';
+
+class OrdersController extends GetxController {
+  final _api = ApiService.instance;
+  final _session = SessionService.instance;
+  final _pusher = PusherService.instance;
+
+  /// What the rider holds now (GET /rider/deliveries).
+  final RxList<OrderModel> orders = <OrderModel>[].obs;
+
+  /// Finished deliveries (GET /rider/deliveries/history).
+  final RxList<OrderModel> finished = <OrderModel>[].obs;
+
+  /// Orders a restaurant has accepted, offered to every free rider
+  /// (GET /rider/offers). Expired ones are dropped.
+  final RxList<OfferModel> offers = <OfferModel>[].obs;
+
+  /// GET /rider/offers meta: false while the rider already has a delivery;
+  /// [offersMessage] says why ("Finish your current delivery to take another.").
+  final RxBool canTakeOffers = true.obs;
+  final RxString offersMessage = ''.obs;
+
+  /// From GET /rider/me, or a 403 from the approval gate. Null = unknown,
+  /// treated as approved.
+  final RxnString approvalStatus = RxnString();
+
+  /// The 403 reason while the account isn't approved yet.
+  final RxString gateMessage = ''.obs;
+
+  final RxBool isLoading = true.obs;
+  final RxBool isTogglingOnline = false.obs;
+
+  /// Delivery ids with an action in flight, so buttons can't be double-tapped.
+  final RxSet<String> busy = <String>{}.obs;
+
+  final RxInt deliveriesToday = 0.obs;
+  final RxDouble earnedToday = 0.0.obs;
+
+  String _realtimeUserId = '';
+  bool _loadedOnce = false;
+  bool _offersLoadedOnce = false;
+  bool _loggingOut = false;
+  Timer? _poll;
+  AppLifecycleListener? _lifecycle;
+
+  RxBool get isOnline => _session.isOnline;
+
+  bool get isApproved =>
+      gateMessage.value.isEmpty &&
+      (approvalStatus.value == null || approvalStatus.value == 'approved');
+
+  List<OrderModel> get incoming =>
+      orders.where((o) => o.awaitingResponse).toList()
+        ..sort((a, b) => a.sortTime.compareTo(b.sortTime));
+
+  List<OrderModel> get active =>
+      orders.where((o) => o.inProgress).toList()
+        ..sort((a, b) => a.sortTime.compareTo(b.sortTime));
+
+  List<OrderModel> get history {
+    final seen = <String>{};
+    final list = <OrderModel>[
+      ...orders.where((o) => o.isFinal),
+      ...finished,
+    ].where((o) => seen.add(o.id)).toList();
+    list.sort(
+      (a, b) => (b.deliveredAt ?? b.cancelledAt ?? b.sortTime).compareTo(
+        a.deliveredAt ?? a.cancelledAt ?? a.sortTime,
+      ),
+    );
+    return list;
+  }
+
+  @override
+  void onInit() {
+    super.onInit();
+    _pusher.onEvent = _onPusherEvent;
+    PushService.instance.attachDashboard(
+      refresh: refreshOrders,
+      openOrder: _openOrder,
+    );
+    _lifecycle = AppLifecycleListener(onResume: refreshOrders);
+    _poll = Timer.periodic(AppConstants.pollInterval, (_) => _loadWork());
+    _bootstrap();
+  }
+
+  @override
+  void onClose() {
+    _poll?.cancel();
+    _lifecycle?.dispose();
+    _pusher.onEvent = null;
+    PushService.instance.detachDashboard();
+    super.onClose();
+  }
+
+  Future<void> _bootstrap() async {
+    _connectRealtime(_session.userId);
+    // Re-register on every launch so a rotated FCM token reaches the server.
+    PushService.instance.registerDevice();
+    await refreshOrders();
+    isLoading.value = false;
+  }
+
+  Future<void> refreshOrders() async {
+    await _loadMe();
+    await Future.wait([_loadWork(), _loadHistory(), _loadEarnings()]);
+  }
+
+  /// What needs the rider's attention now: offers and assigned deliveries.
+  Future<void> _loadWork() async {
+    await Future.wait([_loadOffers(), _loadDeliveries()]);
+  }
+
+  OrderModel? byId(String id) {
+    for (final o in orders) {
+      if (o.id == id) return o;
+    }
+    for (final o in finished) {
+      if (o.id == id) return o;
+    }
+    return null;
+  }
+
+  // ── Loading ────────────────────────────────────────────────────────────────
+  Future<void> _loadMe() async {
+    try {
+      final res = await _api.get('/me');
+      _applyRider(res['data']);
+    } catch (e) {
+      _handleError(e, silent: true);
+    }
+  }
+
+  /// Reads /rider/me (and the online/offline answers). Tolerates the rider
+  /// fields at the top level or under `rider`, and the shift under `shift`.
+  void _applyRider(dynamic data) {
+    if (data is! Map) return;
+    final rider = data['rider'] is Map ? data['rider'] as Map : data;
+    final shift = data['shift'] is Map ? data['shift'] as Map : rider;
+
+    _session.isOnline.value =
+        (shift['is_online'] ?? rider['is_online'] ?? data['is_online']) == true;
+
+    final approval = (data['approval_status'] ?? rider['approval_status'])
+        ?.toString();
+    if (approval != null) {
+      approvalStatus.value = approval;
+      if (approval == 'approved') gateMessage.value = '';
+    }
+
+    // Fallback if the session has no user id (normally set from sign-in).
+    final userId = ((data['user'] ?? rider['user']) as Map?)?['id']?.toString();
+    if (userId != null) _connectRealtime(userId);
+  }
+
+  /// Joins private-users.{user_id}, which fires on every new inbox
+  /// notification (offers, assignments, approval).
+  void _connectRealtime(String userId) {
+    if (userId.isEmpty || userId == _realtimeUserId) return;
+    _realtimeUserId = userId;
+    _pusher.connect(userId: userId);
+  }
+
+  Future<void> _loadDeliveries() async {
+    try {
+      final res = await _api.get('/deliveries');
+      final list = (res['data'] as List)
+          .map((e) => OrderModel.fromJson((e as Map).cast<String, dynamic>()))
+          .toList();
+      _announceNew(list);
+      orders.assignAll(list);
+      _passedGate();
+    } catch (e) {
+      _handleError(e, silent: true);
+    }
+  }
+
+  Future<void> _loadOffers() async {
+    try {
+      final res = await _api.get('/offers');
+      final list = (res['data'] as List)
+          .map((e) => OfferModel.fromJson((e as Map).cast<String, dynamic>()))
+          .where((o) => !o.isExpired)
+          .toList();
+      final meta = res['meta'];
+      canTakeOffers.value = meta is Map ? meta['can_take'] != false : true;
+      offersMessage.value = meta is Map
+          ? (meta['message']?.toString() ?? '')
+          : '';
+      _announceNewOffers(list);
+      offers.assignAll(list);
+      _passedGate();
+    } catch (e) {
+      _handleError(e, silent: true);
+    }
+  }
+
+  Future<void> _loadHistory() async {
+    try {
+      final res = await _api.get('/deliveries/history?per_page=50');
+      finished.assignAll(
+        (res['data'] as List).map(
+          (e) => OrderModel.fromJson((e as Map).cast<String, dynamic>()),
+        ),
+      );
+    } catch (e) {
+      _handleError(e, silent: true);
+    }
+  }
+
+  Future<void> _loadEarnings() async {
+    try {
+      final res = await _api.get('/earnings');
+      final today = res['data']?['today'] as Map?;
+      deliveriesToday.value = (today?['deliveries'] as num?)?.toInt() ?? 0;
+      earnedToday.value = parseMoney(today?['earned']);
+    } catch (e) {
+      _handleError(e, silent: true);
+    }
+  }
+
+  /// Fetches one delivery fresh (detail screen). Drops it if it's no longer ours.
+  Future<void> loadOne(String id) async {
+    try {
+      final res = await _api.get('/deliveries/$id');
+      _upsert(
+        OrderModel.fromJson((res['data'] as Map).cast<String, dynamic>()),
+      );
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) {
+        orders.removeWhere((o) => o.id == id);
+      } else {
+        _handleError(e, silent: true);
+      }
+    } catch (e) {
+      _handleError(e, silent: true);
+    }
+  }
+
+  void _upsert(OrderModel order) {
+    final i = orders.indexWhere((o) => o.id == order.id);
+    if (i != -1) {
+      orders[i] = order;
+    } else if (!order.isFinal) {
+      orders.add(order);
+    }
+    final h = finished.indexWhere((o) => o.id == order.id);
+    if (h != -1) {
+      finished[h] = order;
+    } else if (order.isFinal) {
+      finished.insert(0, order);
+    }
+  }
+
+  // ── Real-time ──────────────────────────────────────────────────────────────
+  /// Any inbox notification (offer, assignment, approval, cancellation) means
+  /// something changed; the server is the source of truth, so re-fetch.
+  void _onPusherEvent(String eventName, Map<String, dynamic> data) {
+    refreshOrders();
+  }
+
+  /// Rings once for each delivery that shows up awaiting a response.
+  void _announceNew(List<OrderModel> fresh) {
+    final known = orders.map((o) => o.id).toSet();
+    final arrivals = fresh
+        .where((o) => o.awaitingResponse && !known.contains(o.id))
+        .toList();
+    if (!_loadedOnce) {
+      _loadedOnce = true;
+      return;
+    }
+    if (arrivals.isEmpty) return;
+    final first = arrivals.first;
+    _ring(
+      first.id,
+      'New delivery ${first.code}',
+      'Pick up from ${first.restaurantName}. Tap to accept.',
+    );
+  }
+
+  /// Rings once for each new offer. Offers aren't ours yet, so no detail screen.
+  void _announceNewOffers(List<OfferModel> fresh) {
+    final known = offers.map((o) => o.id).toSet();
+    final arrivals = fresh.where((o) => !known.contains(o.id)).toList();
+    if (!_offersLoadedOnce) {
+      _offersLoadedOnce = true;
+      return;
+    }
+    if (arrivals.isEmpty) return;
+    final first = arrivals.first.order;
+    _ring(
+      first.id,
+      'New order ${first.code}',
+      'From ${first.restaurantName}. First rider to accept gets it.',
+    );
+  }
+
+  /// Heads-up notification with sound; once per order even if FCM also
+  /// delivered it.
+  void _ring(String orderId, String title, String body) {
+    HapticFeedback.heavyImpact();
+    PushService.instance.alertOrder(orderId: orderId, title: title, body: body);
+  }
+
+  /// A tapped notification: open the delivery if it's ours (offers aren't,
+  /// so they stay on the dashboard's New tab).
+  void _openOrder(String orderId) {
+    if (byId(orderId) == null) return;
+    Get.until((route) => route.settings.name == AppRoutes.dashboard);
+    Get.toNamed(AppRoutes.orderDetail, arguments: orderId);
+  }
+
+  // ── Shift ──────────────────────────────────────────────────────────────────
+  Future<void> toggleOnline() async {
+    if (isTogglingOnline.value) return;
+    isTogglingOnline.value = true;
+    try {
+      final path = isOnline.value ? '/offline' : '/online';
+      final res = await _api.post(path, {});
+      _applyRider(res['data']);
+    } catch (e) {
+      _handleError(e);
+    } finally {
+      isTogglingOnline.value = false;
+    }
+  }
+
+  // ── Offers ─────────────────────────────────────────────────────────────────
+  /// Drops offers whose offer_ends_at has passed (called by the countdown).
+  void dropExpiredOffers() => offers.removeWhere((o) => o.isExpired);
+
+  Future<void> acceptOffer(String offerId) async {
+    if (busy.contains(offerId)) return;
+    if (!canTakeOffers.value) {
+      AppSnack.info(
+        'Finish your current delivery',
+        offersMessage.value.isNotEmpty
+            ? offersMessage.value
+            : 'Finish your current delivery to take another.',
+      );
+      return;
+    }
+    busy.add(offerId);
+    try {
+      await _api.post('/offers/$offerId/accept', {});
+      offers.removeWhere((o) => o.id == offerId);
+      AppSnack.success(
+        'Order is yours',
+        'Head to the restaurant. Pick-up opens once the kitchen marks it ready.',
+      );
+      await _loadWork();
+    } on ApiException catch (e) {
+      if (e is UnauthorizedException || e.statusCode == 403) {
+        _handleError(e);
+        await _loadOffers();
+      } else if (e is NoInternetException || e.statusCode == 0) {
+        _handleError(e);
+      } else {
+        // Every free rider sees the same offer and the first accept wins.
+        // If the offer is still listed after a refresh, the refusal was about
+        // this rider (e.g. already on a delivery), not a lost race.
+        await _loadOffers();
+        final stillOpen = offers.any((o) => o.id == offerId);
+        if (stillOpen) {
+          AppSnack.error(
+            "Can't take this order",
+            e.message.isNotEmpty ? e.message : offersMessage.value,
+          );
+        } else {
+          AppSnack.error('Too late', 'Another rider took this order.');
+        }
+      }
+    } catch (e) {
+      _handleError(e);
+    } finally {
+      busy.remove(offerId);
+    }
+  }
+
+  Future<void> skipOffer(String offerId) async {
+    if (busy.contains(offerId)) return;
+    busy.add(offerId);
+    try {
+      await _api.post('/offers/$offerId/skip', {});
+    } catch (e) {
+      _handleError(e, silent: true);
+    } finally {
+      offers.removeWhere((o) => o.id == offerId);
+      busy.remove(offerId);
+    }
+  }
+
+  // ── Delivery actions ───────────────────────────────────────────────────────
+  Future<void> acceptOrder(String id) async {
+    final ok = await _act(id, 'accept');
+    if (ok) AppSnack.success('Delivery accepted', 'Head to the restaurant.');
+  }
+
+  /// Hands the order back to Hungeri. Returns true if it left the rider's list.
+  Future<bool> declineOrder(String id) async {
+    if (busy.contains(id)) return false;
+    busy.add(id);
+    try {
+      final res = await _api.post('/deliveries/$id/decline', {});
+      orders.removeWhere((o) => o.id == id);
+      AppSnack.info('Handed back', res['message'] ?? 'Order handed back.');
+      return true;
+    } catch (e) {
+      _handleError(e);
+      await _loadDeliveries();
+      return false;
+    } finally {
+      busy.remove(id);
+    }
+  }
+
+  Future<void> markPickedUp(String id) async {
+    final ok = await _act(id, 'picked-up');
+    if (ok) AppSnack.success('Picked up', 'On the way to the customer.');
+  }
+
+  Future<void> markDelivered(String id) async {
+    final ok = await _act(id, 'delivered');
+    if (ok) {
+      AppSnack.success('Delivered', 'Nice work! Fee added to your earnings.');
+      _loadHistory();
+      _loadEarnings();
+    }
+  }
+
+  Future<bool> _act(String id, String action) async {
+    if (busy.contains(id)) return false;
+    busy.add(id);
+    try {
+      final res = await _api.post('/deliveries/$id/$action', {});
+      _upsert(
+        OrderModel.fromJson((res['data'] as Map).cast<String, dynamic>()),
+      );
+      return true;
+    } on ApiException catch (e) {
+      // A retried "picked up" after a network drop means it already worked.
+      if (e.message.contains('already picked')) {
+        await loadOne(id);
+        return true;
+      }
+      _handleError(e);
+      if (e.statusCode == 404 || e.message.contains('no longer assigned')) {
+        orders.removeWhere((o) => o.id == id);
+      } else {
+        await loadOne(id);
+      }
+      return false;
+    } catch (e) {
+      _handleError(e);
+      return false;
+    } finally {
+      busy.remove(id);
+    }
+  }
+
+  /// A working (section 6) endpoint answered, so the rider is approved.
+  void _passedGate() {
+    approvalStatus.value = 'approved';
+    gateMessage.value = '';
+  }
+
+  // ── Errors & sign-out ──────────────────────────────────────────────────────
+  void _handleError(Object e, {bool silent = false}) {
+    if (e is UnauthorizedException) {
+      if (_loggingOut) return;
+      logout(remote: false);
+      AppSnack.error('Signed out', 'Your session ended. Please sign in again.');
+      return;
+    }
+    // Approval gate: working endpoints answer 403 until staff approve.
+    if (e is ApiException && e.statusCode == 403) {
+      final data = e.body is Map ? (e.body as Map)['data'] : null;
+      final status = data is Map ? data['approval_status']?.toString() : null;
+      approvalStatus.value = status ?? 'pending';
+      gateMessage.value = e.message;
+      return;
+    }
+    if (silent) return;
+    final msg = e is ApiException ? e.message : 'Something went wrong.';
+    AppSnack.error('Something went wrong', msg);
+  }
+
+  Future<void> logout({bool remote = true}) async {
+    if (_loggingOut) return;
+    _loggingOut = true;
+    _poll?.cancel();
+    if (remote) {
+      await PushService.instance.unregisterDevice();
+      try {
+        await _api.post('/auth/logout', {});
+      } catch (_) {}
+    }
+    await _pusher.disconnect();
+    await _session.clear();
+    // Leaving the dashboard route disposes this controller.
+    Get.offAllNamed(AppRoutes.login);
+  }
+}
