@@ -8,11 +8,14 @@ class AppRoutes {
 
   static const String earnings = '/earnings';
   static const String profile = '/profile';
+  static const String register = '/register';
+  static const String signup = '/signup';
 
   static const List<String> protected = [
     dashboard,
     orderDetail,
     earnings,
     profile,
+    signup,
   ];
 }

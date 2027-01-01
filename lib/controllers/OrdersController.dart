@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../models/earnings_model.dart';
 import '../models/order_model.dart';
+import '../models/rider_model.dart';
 import '../models/user_model.dart';
 import '../services/api_service.dart';
 import '../services/location_service.dart';
@@ -41,6 +42,9 @@ class OrdersController extends GetxController {
   /// From GET /rider/me, or a 403 from the approval gate. Null = unknown,
   /// treated as approved.
   final RxnString approvalStatus = RxnString();
+
+  /// The work profile and signup state, from GET /rider/me.
+  final Rxn<RiderModel> rider = Rxn<RiderModel>();
 
   /// The server's reason while the account isn't approved yet.
   final RxString gateMessage = ''.obs;
@@ -161,7 +165,7 @@ class OrdersController extends GetxController {
   Future<void> _loadMe() async {
     try {
       final res = await _api.get('/me');
-      _applyRider(res['data']);
+      applyRider(res['data']);
     } catch (e) {
       _handleError(e, silent: true);
     }
@@ -169,17 +173,18 @@ class OrdersController extends GetxController {
 
   /// Reads /rider/me (and the online/offline answers). Tolerates the rider
   /// fields at the top level or under `rider`, and the shift under `shift`.
-  void _applyRider(dynamic data) {
+  void applyRider(dynamic data) {
     // An answer that lands after signing out must not sign back in.
     if (data is! Map || _loggingOut) return;
-    final rider = data['rider'] is Map ? data['rider'] as Map : data;
-    final shift = data['shift'] is Map ? data['shift'] as Map : rider;
+    final json = data['rider'] is Map ? data['rider'] as Map : data;
+    final shift = data['shift'] is Map ? data['shift'] as Map : json;
 
     _session.isOnline.value =
-        (shift['is_online'] ?? rider['is_online'] ?? data['is_online']) == true;
+        (shift['is_online'] ?? json['is_online'] ?? data['is_online']) == true;
 
-    final approval = rider['approval'];
+    final approval = json['approval'];
     if (approval is Map && approval['status'] != null) {
+      rider.value = RiderModel.fromJson(json.cast<String, dynamic>());
       approvalStatus.value = approval['status'].toString();
       approvalLabel.value = approval['label']?.toString() ?? '';
       gateMessage.value = approval['can_work'] == true
@@ -188,7 +193,7 @@ class OrdersController extends GetxController {
     }
 
     // Fallback if the session has no user id (normally set from sign-in).
-    final user = (data['user'] ?? rider['user']) as Map?;
+    final user = (data['user'] ?? json['user']) as Map?;
     final userId = user?['id']?.toString();
     if (userId != null) {
       _connectRealtime(userId);
@@ -380,7 +385,7 @@ class OrdersController extends GetxController {
     try {
       final path = isOnline.value ? '/offline' : '/online';
       final res = await _api.post(path, {});
-      _applyRider(res['data']);
+      applyRider(res['data']);
       // Offers depend on being online, so don't wait for the next refresh.
       await _loadWork();
     } catch (e) {

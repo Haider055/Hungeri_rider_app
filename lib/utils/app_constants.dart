@@ -16,6 +16,10 @@ class AppConstants {
   // Rider sign-in. Required: phone, password, device_name (phone_country
   // optional, defaults to PK). Push is registered separately via /devices.
   static const String loginPath = '/auth/login';
+  static const String registerPath = '/auth/register';
+
+  // Whether sign-up needs an SMS code. Public, outside the /rider prefix.
+  static const String otpStatusUrl = '$apiRoot/auth/otp';
 
   // ── Pusher Channels ───────────────────────────────────────────────────────
   // Public values (the secret stays on the server).
