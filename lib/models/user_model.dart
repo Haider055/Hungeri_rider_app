@@ -43,6 +43,7 @@ class UserModel {
   final String? vehicleType;
   final String? vehiclePlate;
   final String? createdAt;
+  final String? avatarUrl;
   final RiderTotals totals;
 
   const UserModel({
@@ -59,6 +60,7 @@ class UserModel {
     this.vehicleType,
     this.vehiclePlate,
     this.createdAt,
+    this.avatarUrl,
     this.totals = const RiderTotals(
       deliveriesToday: 0,
       earningsToday: 0,
@@ -83,6 +85,7 @@ class UserModel {
     vehicleType: j['vehicle_type'],
     vehiclePlate: j['vehicle_plate'],
     createdAt: j['created_at'],
+    avatarUrl: j['avatar_url'],
     totals: RiderTotals.fromJson(j['totals'] as Map<String, dynamic>?),
   );
 
@@ -100,5 +103,6 @@ class UserModel {
     'vehicle_type': vehicleType,
     'vehicle_plate': vehiclePlate,
     'created_at': createdAt,
+    'avatar_url': avatarUrl,
   };
 }

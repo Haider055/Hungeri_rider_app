@@ -15,6 +15,7 @@ import '../utils/order_status_ui.dart';
 import '../widgets/fail_delivery_sheet.dart';
 import '../widgets/hungeri_logo.dart';
 import '../widgets/location_banner.dart';
+import '../widgets/user_avatar.dart';
 
 String _km(double km) => '${km < 10 ? km.toStringAsFixed(1) : km.round()} km';
 
@@ -214,12 +215,6 @@ class _DashboardHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final user = SessionService.instance.user.value;
-    final name = user?.firstName.isNotEmpty == true
-        ? user!.firstName
-        : (user?.name ?? 'Rider');
-    final initial = name.isNotEmpty ? name[0].toUpperCase() : '?';
-
     return Container(
       padding: EdgeInsets.fromLTRB(
         20.w,
@@ -257,6 +252,12 @@ class _DashboardHeader extends StatelessWidget {
               HungeriLogo(height: 30.h, onPrimary: true),
               const Spacer(),
               _GlassIconButton(
+                icon: Icons.person_outline_rounded,
+                tooltip: 'Profile',
+                onTap: () => Get.toNamed(AppRoutes.profile),
+              ),
+              SizedBox(width: 10.w),
+              _GlassIconButton(
                 icon: Icons.logout_rounded,
                 tooltip: 'Log out',
                 onTap: onLogout,
@@ -264,61 +265,57 @@ class _DashboardHeader extends StatelessWidget {
             ],
           ),
           SizedBox(height: 16.h),
-          Row(
-            children: [
-              Container(
-                width: 48.w,
-                height: 48.w,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.18),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.4),
+          Obx(() {
+            final user = SessionService.instance.user.value;
+            final name = user?.firstName.isNotEmpty == true
+                ? user!.firstName
+                : (user?.name ?? 'Rider');
+
+            return Row(
+              children: [
+                GestureDetector(
+                  onTap: () => Get.toNamed(AppRoutes.profile),
+                  child: UserAvatar(
+                    name: name,
+                    url: user?.avatarUrl,
+                    size: 48.w,
+                    background: Colors.white.withValues(alpha: 0.18),
                   ),
                 ),
-                alignment: Alignment.center,
-                child: Text(
-                  initial,
-                  style: TextStyle(
-                    fontSize: 20.sp,
-                    fontWeight: FontWeight.w700,
-                    color: const Color(MyColors.onPrimary),
+                SizedBox(width: 12.w),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${_greetingWord()}, $name',
+                        style: TextStyle(
+                          fontSize: 17.sp,
+                          fontWeight: FontWeight.w700,
+                          color: const Color(MyColors.onPrimary),
+                          letterSpacing: -0.2,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      SizedBox(height: 3.h),
+                      Text(
+                        DateFormat('EEE, d MMM').format(DateTime.now()),
+                        style: TextStyle(
+                          fontSize: 12.sp,
+                          color: const Color(
+                            MyColors.onPrimary,
+                          ).withValues(alpha: 0.92),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              SizedBox(width: 12.w),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${_greetingWord()}, $name',
-                      style: TextStyle(
-                        fontSize: 17.sp,
-                        fontWeight: FontWeight.w700,
-                        color: const Color(MyColors.onPrimary),
-                        letterSpacing: -0.2,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    SizedBox(height: 3.h),
-                    Text(
-                      DateFormat('EEE, d MMM').format(DateTime.now()),
-                      style: TextStyle(
-                        fontSize: 12.sp,
-                        color: const Color(
-                          MyColors.onPrimary,
-                        ).withValues(alpha: 0.92),
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+              ],
+            );
+          }),
           SizedBox(height: 18.h),
           Obx(
             () => controller.isApproved
@@ -328,9 +325,15 @@ class _DashboardHeader extends StatelessWidget {
           LocationBanner(controller: controller),
           SizedBox(height: 14.h),
           Obx(
-            () => _StatsRow(
-              deliveries: controller.deliveriesToday.value,
-              earnings: controller.earnedToday.value,
+            () => GestureDetector(
+              // Earnings wait for approval, like the rest of the work.
+              onTap: controller.isApproved
+                  ? () => Get.toNamed(AppRoutes.earnings)
+                  : null,
+              child: _StatsRow(
+                deliveries: controller.deliveriesToday.value,
+                earnings: controller.earnedToday.value,
+              ),
             ),
           ),
         ],
@@ -582,7 +585,7 @@ class _StatsRow extends StatelessWidget {
             child: _StatTile(
               value: earnings.toDouble(),
               format: (v) => formatMoneyAnimated(v, earnings.toDouble()),
-              label: "Today's earnings",
+              label: "Today's earnings ›",
               icon: Icons.account_balance_wallet_rounded,
             ),
           ),
@@ -703,12 +706,29 @@ class _OrdersList extends StatelessWidget {
           );
         }
 
+        final more =
+            kind == _OrdersKind.history && controller.historyPage.value.hasMore;
+
         return ListView.separated(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(16.w, 14.h, 16.w, 24.h),
-          itemCount: list.length,
+          itemCount: list.length + (more ? 1 : 0),
           separatorBuilder: (_, __) => SizedBox(height: 12.h),
           itemBuilder: (_, i) {
+            if (i == list.length) {
+              return Obx(
+                () => TextButton(
+                  onPressed: controller.loadingMoreHistory.value
+                      ? null
+                      : controller.loadMoreHistory,
+                  child: Text(
+                    controller.loadingMoreHistory.value
+                        ? 'Loading…'
+                        : 'Show older orders',
+                  ),
+                ),
+              );
+            }
             final (order, offer) = list[i];
             final key = offer != null ? 'offer-${offer.id}' : order.id;
             return _StaggeredEntry(

@@ -1,8 +1,10 @@
 import 'package:get/get.dart';
 import '../bindings/initial_binding.dart';
 import '../screens/dashboard_screen.dart';
+import '../screens/earnings_screen.dart';
 import '../screens/login_screen.dart';
 import '../screens/order_detail_screen.dart';
+import '../screens/profile_screen.dart';
 import '../splash_screen.dart';
 import '../utils/app_routes.dart';
 
@@ -28,6 +30,18 @@ class AppPages {
     GetPage(
       name: AppRoutes.orderDetail,
       page: () => const OrderDetailScreen(),
+      transition: Transition.rightToLeft,
+    ),
+    GetPage(
+      name: AppRoutes.earnings,
+      page: () => const EarningsScreen(),
+      binding: EarningsBinding(),
+      transition: Transition.rightToLeft,
+    ),
+    GetPage(
+      name: AppRoutes.profile,
+      page: () => const ProfileScreen(),
+      binding: ProfileBinding(),
       transition: Transition.rightToLeft,
     ),
   ];

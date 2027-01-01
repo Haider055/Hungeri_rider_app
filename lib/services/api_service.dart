@@ -84,6 +84,31 @@ class ApiService {
     );
   }
 
+  /// Sends one file as multipart. The server reads its type from the content.
+  Future<dynamic> upload(
+    String path,
+    String field,
+    String filePath, {
+    Map<String, String> fields = const {},
+  }) async {
+    final headers = await _buildHeaders()
+      ..remove('Content-Type');
+    return _execute(() async {
+      final request =
+          http.MultipartRequest(
+              'POST',
+              Uri.parse('${AppConstants.baseUrl}$path'),
+            )
+            ..headers.addAll(headers)
+            ..fields.addAll(fields)
+            ..files.add(await http.MultipartFile.fromPath(field, filePath));
+      final sent = await _createClient()
+          .send(request)
+          .timeout(const Duration(seconds: 90));
+      return http.Response.fromStream(sent).timeout(_timeout);
+    });
+  }
+
   Future<dynamic> put(String path, Map<String, dynamic> body) async {
     final headers = await _buildHeaders();
     return _execute(
