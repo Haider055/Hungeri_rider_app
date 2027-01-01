@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import '../models/order_model.dart';
 import '../services/api_service.dart';
+import '../services/location_service.dart';
 import '../services/push_service.dart';
 import '../services/pusher_service.dart';
 import '../services/session_service.dart';
@@ -17,6 +18,7 @@ class OrdersController extends GetxController {
   final _api = ApiService.instance;
   final _session = SessionService.instance;
   final _pusher = PusherService.instance;
+  final _location = LocationService.instance;
 
   /// What the rider holds now (GET /rider/deliveries).
   final RxList<OrderModel> orders = <OrderModel>[].obs;
@@ -24,12 +26,11 @@ class OrdersController extends GetxController {
   /// Finished deliveries (GET /rider/deliveries/history).
   final RxList<OrderModel> finished = <OrderModel>[].obs;
 
-  /// Orders a restaurant has accepted, offered to every free rider
-  /// (GET /rider/offers). Expired ones are dropped.
+  /// Orders this rider can take now (GET /rider/offers).
   final RxList<OfferModel> offers = <OfferModel>[].obs;
 
-  /// GET /rider/offers meta: false while the rider already has a delivery;
-  /// [offersMessage] says why ("Finish your current delivery to take another.").
+  /// GET /rider/offers meta: false while offline or already on a delivery.
+  /// The list is then empty and [offersMessage] says why.
   final RxBool canTakeOffers = true.obs;
   final RxString offersMessage = ''.obs;
 
@@ -37,8 +38,11 @@ class OrdersController extends GetxController {
   /// treated as approved.
   final RxnString approvalStatus = RxnString();
 
-  /// The 403 reason while the account isn't approved yet.
+  /// The server's reason while the account isn't approved yet.
   final RxString gateMessage = ''.obs;
+
+  /// The approval state in the server's words, e.g. "Documents being verified".
+  final RxString approvalLabel = ''.obs;
 
   final RxBool isLoading = true.obs;
   final RxBool isTogglingOnline = false.obs;
@@ -100,6 +104,7 @@ class OrdersController extends GetxController {
   @override
   void onClose() {
     _poll?.cancel();
+    _location.stop();
     _lifecycle?.dispose();
     _pusher.onEvent = null;
     PushService.instance.detachDashboard();
@@ -122,6 +127,20 @@ class OrdersController extends GetxController {
   /// What needs the rider's attention now: offers and assigned deliveries.
   Future<void> _loadWork() async {
     await Future.wait([_loadOffers(), _loadDeliveries()]);
+    _syncLocation();
+  }
+
+  /// The location is shared while online, and for as long as an accepted order
+  /// is in hand even when offline, because its customer is watching it.
+  void _syncLocation() {
+    if (_loggingOut) return;
+    _location.sync(wanted: isOnline.value || active.isNotEmpty);
+  }
+
+  /// From the dashboard banner, after the rider read why it is needed.
+  Future<void> allowLocation() async {
+    await _location.requestPermission();
+    _syncLocation();
   }
 
   OrderModel? byId(String id) {
@@ -154,11 +173,13 @@ class OrdersController extends GetxController {
     _session.isOnline.value =
         (shift['is_online'] ?? rider['is_online'] ?? data['is_online']) == true;
 
-    final approval = (data['approval_status'] ?? rider['approval_status'])
-        ?.toString();
-    if (approval != null) {
-      approvalStatus.value = approval;
-      if (approval == 'approved') gateMessage.value = '';
+    final approval = rider['approval'];
+    if (approval is Map && approval['status'] != null) {
+      approvalStatus.value = approval['status'].toString();
+      approvalLabel.value = approval['label']?.toString() ?? '';
+      gateMessage.value = approval['can_work'] == true
+          ? ''
+          : approval['message']?.toString() ?? '';
     }
 
     // Fallback if the session has no user id (normally set from sign-in).
@@ -193,7 +214,6 @@ class OrdersController extends GetxController {
       final res = await _api.get('/offers');
       final list = (res['data'] as List)
           .map((e) => OfferModel.fromJson((e as Map).cast<String, dynamic>()))
-          .where((o) => !o.isExpired)
           .toList();
       final meta = res['meta'];
       canTakeOffers.value = meta is Map ? meta['can_take'] != false : true;
@@ -285,6 +305,7 @@ class OrdersController extends GetxController {
     if (arrivals.isEmpty) return;
     final first = arrivals.first;
     _ring(
+      'delivery_assigned',
       first.id,
       'New delivery ${first.code}',
       'Pick up from ${first.restaurantName}. Tap to accept.',
@@ -302,24 +323,29 @@ class OrdersController extends GetxController {
     if (arrivals.isEmpty) return;
     final first = arrivals.first.order;
     _ring(
+      'delivery_offer',
       first.id,
       'New order ${first.code}',
       'From ${first.restaurantName}. First rider to accept gets it.',
     );
   }
 
-  /// Heads-up notification with sound; once per order even if FCM also
-  /// delivered it.
-  void _ring(String orderId, String title, String body) {
+  /// Heads-up notification with sound; once even if FCM also delivered it.
+  void _ring(String type, String orderId, String title, String body) {
     HapticFeedback.heavyImpact();
-    PushService.instance.alertOrder(orderId: orderId, title: title, body: body);
+    PushService.instance.alertOrder(
+      type: type,
+      orderId: orderId,
+      title: title,
+      body: body,
+    );
   }
 
   /// A tapped notification: open the delivery if it's ours (offers aren't,
   /// so they stay on the dashboard's New tab).
   void _openOrder(String orderId) {
-    if (byId(orderId) == null) return;
     Get.until((route) => route.settings.name == AppRoutes.dashboard);
+    if (byId(orderId) == null) return;
     Get.toNamed(AppRoutes.orderDetail, arguments: orderId);
   }
 
@@ -331,6 +357,8 @@ class OrdersController extends GetxController {
       final path = isOnline.value ? '/offline' : '/online';
       final res = await _api.post(path, {});
       _applyRider(res['data']);
+      // Offers depend on being online, so don't wait for the next refresh.
+      await _loadWork();
     } catch (e) {
       _handleError(e);
     } finally {
@@ -339,9 +367,6 @@ class OrdersController extends GetxController {
   }
 
   // ── Offers ─────────────────────────────────────────────────────────────────
-  /// Drops offers whose offer_ends_at has passed (called by the countdown).
-  void dropExpiredOffers() => offers.removeWhere((o) => o.isExpired);
-
   Future<void> acceptOffer(String offerId) async {
     if (busy.contains(offerId)) return;
     if (!canTakeOffers.value) {
@@ -355,11 +380,11 @@ class OrdersController extends GetxController {
     }
     busy.add(offerId);
     try {
-      await _api.post('/offers/$offerId/accept', {});
+      final res = await _api.post('/offers/$offerId/accept', {});
       offers.removeWhere((o) => o.id == offerId);
       AppSnack.success(
         'Order is yours',
-        'Head to the restaurant. Pick-up opens once the kitchen marks it ready.',
+        res['message']?.toString() ?? 'Head to the restaurant.',
       );
       await _loadWork();
     } on ApiException catch (e) {
@@ -369,19 +394,10 @@ class OrdersController extends GetxController {
       } else if (e is NoInternetException || e.statusCode == 0) {
         _handleError(e);
       } else {
-        // Every free rider sees the same offer and the first accept wins.
-        // If the offer is still listed after a refresh, the refusal was about
-        // this rider (e.g. already on a delivery), not a lost race.
+        // The server says which it was: another rider was first, the order was
+        // cancelled, or this rider is offline or already on a delivery.
+        AppSnack.error("Can't take this order", e.message);
         await _loadOffers();
-        final stillOpen = offers.any((o) => o.id == offerId);
-        if (stillOpen) {
-          AppSnack.error(
-            "Can't take this order",
-            e.message.isNotEmpty ? e.message : offersMessage.value,
-          );
-        } else {
-          AppSnack.error('Too late', 'Another rider took this order.');
-        }
       }
     } catch (e) {
       _handleError(e);
@@ -441,14 +457,39 @@ class OrdersController extends GetxController {
     }
   }
 
-  Future<bool> _act(String id, String action) async {
+  /// At the door but not handed over. Closes the order with no cash to collect.
+  Future<bool> reportFailed(String id, FailReason reason, String note) async {
+    final ok = await _act(id, 'failed', {
+      'reason': reason.api,
+      'note': note.trim().isEmpty ? null : note.trim(),
+    });
+    if (ok) {
+      final fee = byId(id)?.riderFee ?? 0;
+      AppSnack.info(
+        'Marked as not delivered',
+        fee > 0
+            ? 'Do not collect any cash. You still earn ${formatMoney(fee)}.'
+            : 'Do not collect any cash.',
+      );
+      _loadWork();
+      _loadEarnings();
+    }
+    return ok;
+  }
+
+  Future<bool> _act(
+    String id,
+    String action, [
+    Map<String, dynamic> body = const {},
+  ]) async {
     if (busy.contains(id)) return false;
     busy.add(id);
     try {
-      final res = await _api.post('/deliveries/$id/$action', {});
+      final res = await _api.post('/deliveries/$id/$action', body);
       _upsert(
         OrderModel.fromJson((res['data'] as Map).cast<String, dynamic>()),
       );
+      _syncLocation();
       return true;
     } on ApiException catch (e) {
       // A retried "picked up" after a network drop means it already worked.
@@ -489,8 +530,18 @@ class OrdersController extends GetxController {
     if (e is ApiException && e.statusCode == 403) {
       final data = e.body is Map ? (e.body as Map)['data'] : null;
       final status = data is Map ? data['approval_status']?.toString() : null;
-      approvalStatus.value = status ?? 'pending';
-      gateMessage.value = e.message;
+      if (status != null) {
+        approvalStatus.value = status;
+        gateMessage.value = e.message;
+        return;
+      }
+      // Any other 403 is the account itself: staff blocked it.
+      if (_loggingOut) return;
+      logout(remote: false);
+      AppSnack.error(
+        'Signed out',
+        'Your rider account is not active. Contact Hungeri.',
+      );
       return;
     }
     if (silent) return;
@@ -502,6 +553,7 @@ class OrdersController extends GetxController {
     if (_loggingOut) return;
     _loggingOut = true;
     _poll?.cancel();
+    await _location.stop();
     if (remote) {
       await PushService.instance.unregisterDevice();
       try {

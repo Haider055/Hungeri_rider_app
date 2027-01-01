@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../firebase_options.dart';
+import 'alert_log.dart';
 import 'api_service.dart';
 import '../utils/app_snackbar.dart';
 
@@ -53,8 +54,8 @@ class PushService {
   String? _registeredToken;
   StreamSubscription<String>? _refreshSub;
 
-  /// Order ids already alerted, so FCM + socket/polling only ring once.
-  final Set<String> _alerted = {};
+  /// So FCM and polling only ring once for the same news.
+  final AlertLog _alerts = AlertLog();
 
   /// Set by the dashboard: refresh deliveries, and open one by order id.
   Future<void> Function()? onRefresh;
@@ -189,7 +190,8 @@ class PushService {
   void _onForegroundMessage(RemoteMessage m) {
     debugPrint('[Push] foreground message: ${m.data} ${m.notification?.title}');
     final orderId = m.data['order_id']?.toString();
-    if (orderId == null || _alerted.add(orderId)) {
+    final type = m.data['type']?.toString() ?? '';
+    if (orderId == null || _alerts.claim(type, orderId)) {
       showAlert(
         title:
             m.notification?.title ?? m.data['title']?.toString() ?? 'Hungeri',
@@ -200,15 +202,20 @@ class PushService {
     onRefresh?.call();
   }
 
-  /// Rings once per [orderId], whether FCM, the socket or polling saw it first.
+  /// Rings once for [type] on [orderId], whether FCM or polling saw it first.
+  /// [type] is the push's `data.type`, e.g. `delivery_offer`.
   void alertOrder({
+    required String type,
     required String orderId,
     required String title,
     required String body,
   }) {
-    if (!_alerted.add(orderId)) return;
-    if (_alerted.length > 200) _alerted.remove(_alerted.first);
-    showAlert(title: title, body: body, data: {'order_id': orderId});
+    if (!_alerts.claim(type, orderId)) return;
+    showAlert(
+      title: title,
+      body: body,
+      data: {'type': type, 'order_id': orderId},
+    );
   }
 
   /// Heads-up notification with sound on the `orders` channel.
