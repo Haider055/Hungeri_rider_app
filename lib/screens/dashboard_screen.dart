@@ -269,7 +269,7 @@ class _DashboardHeader extends StatelessWidget {
             final user = SessionService.instance.user.value;
             final name = user?.firstName.isNotEmpty == true
                 ? user!.firstName
-                : (user?.name ?? 'Rider');
+                : (user?.name.isNotEmpty == true ? user!.name : 'Rider');
 
             return Row(
               children: [
@@ -503,6 +503,23 @@ class _ApprovalCard extends StatelessWidget {
                     height: 1.35,
                   ),
                 ),
+                if (controller.rider.value?.canEdit == true) ...[
+                  SizedBox(height: 10.h),
+                  ElevatedButton(
+                    onPressed: () => Get.toNamed(AppRoutes.signup),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(MyColors.onPrimary),
+                      foregroundColor: Colors.white,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 18.w,
+                        vertical: 10.h,
+                      ),
+                    ),
+                    child: Text(
+                      rejected ? 'Fix and send again' : 'Finish sign-up',
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1397,7 +1414,7 @@ class _EmptyOrders extends StatelessWidget {
   (IconData, String, String) get _meta => switch (kind) {
     _OrdersKind.incoming when !isApproved => (
       Icons.hourglass_top_rounded,
-      'Waiting for approval',
+      'No orders yet',
       "You'll get orders once Hungeri approves your documents.",
     ),
     _OrdersKind.incoming => (

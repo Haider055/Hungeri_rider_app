@@ -289,7 +289,7 @@ class LoginScreen extends GetView<LoginController> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      'Rider access only',
+                                      'New rider?',
                                       style: TextStyle(
                                         fontSize: 13.sp,
                                         fontWeight: FontWeight.w600,
@@ -298,13 +298,24 @@ class LoginScreen extends GetView<LoginController> {
                                     ),
                                     SizedBox(height: 4.h),
                                     Text(
-                                      'This app is exclusively for Hungeri delivery riders. '
-                                      'New riders must be onboarded by the Hungeri team before they can sign in.',
+                                      'Sign up with your phone number, driving licence and police '
+                                      'character certificate. Hungeri checks them before you start.',
                                       style: TextStyle(
                                         fontSize: 12.sp,
                                         color: _grey600,
                                         height: 1.5,
                                       ),
+                                    ),
+                                    TextButton(
+                                      onPressed: () {
+                                        // The two screens share one message.
+                                        controller.error.value = '';
+                                        Get.toNamed(AppRoutes.register);
+                                      },
+                                      style: TextButton.styleFrom(
+                                        padding: EdgeInsets.zero,
+                                      ),
+                                      child: const Text('Become a rider'),
                                     ),
                                   ],
                                 ),

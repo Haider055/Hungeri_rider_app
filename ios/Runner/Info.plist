@@ -25,9 +25,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Take your profile photo.</string>
+	<string>Take your profile photo and photos of your documents.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Choose your profile photo.</string>
+	<string>Choose your profile photo and photos of your documents.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Your location is shared with Hungeri and your customer while you are online or carrying an order, including while you use a maps app.</string>
 	<key>UIBackgroundModes</key>
