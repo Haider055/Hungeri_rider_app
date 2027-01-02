@@ -1,4 +1,4 @@
-package com.example.hungeri_rider_app
+package com.devstine.hungeri_rider
 
 import io.flutter.embedding.android.FlutterActivity
 
