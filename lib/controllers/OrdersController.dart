@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
+import '../models/earnings_model.dart';
 import '../models/order_model.dart';
+import '../models/user_model.dart';
 import '../services/api_service.dart';
 import '../services/location_service.dart';
 import '../services/push_service.dart';
@@ -25,6 +27,8 @@ class OrdersController extends GetxController {
 
   /// Finished deliveries (GET /rider/deliveries/history).
   final RxList<OrderModel> finished = <OrderModel>[].obs;
+  final Rx<PageInfo> historyPage = const PageInfo().obs;
+  final RxBool loadingMoreHistory = false.obs;
 
   /// Orders this rider can take now (GET /rider/offers).
   final RxList<OfferModel> offers = <OfferModel>[].obs;
@@ -166,7 +170,8 @@ class OrdersController extends GetxController {
   /// Reads /rider/me (and the online/offline answers). Tolerates the rider
   /// fields at the top level or under `rider`, and the shift under `shift`.
   void _applyRider(dynamic data) {
-    if (data is! Map) return;
+    // An answer that lands after signing out must not sign back in.
+    if (data is! Map || _loggingOut) return;
     final rider = data['rider'] is Map ? data['rider'] as Map : data;
     final shift = data['shift'] is Map ? data['shift'] as Map : rider;
 
@@ -183,8 +188,13 @@ class OrdersController extends GetxController {
     }
 
     // Fallback if the session has no user id (normally set from sign-in).
-    final userId = ((data['user'] ?? rider['user']) as Map?)?['id']?.toString();
-    if (userId != null) _connectRealtime(userId);
+    final user = (data['user'] ?? rider['user']) as Map?;
+    final userId = user?['id']?.toString();
+    if (userId != null) {
+      _connectRealtime(userId);
+      // Staff may have changed the name; the stored copy is from sign-in.
+      _session.saveUser(UserModel.fromJson(user!.cast<String, dynamic>()));
+    }
   }
 
   /// Joins private-users.{user_id}, which fires on every new inbox
@@ -228,14 +238,28 @@ class OrdersController extends GetxController {
     }
   }
 
-  Future<void> _loadHistory() async {
+  Future<void> loadMoreHistory() async {
+    if (loadingMoreHistory.value || !historyPage.value.hasMore) return;
+    loadingMoreHistory.value = true;
+    await _loadHistory(page: historyPage.value.page + 1);
+    loadingMoreHistory.value = false;
+  }
+
+  /// A refresh fetches the first page only, and keeps older ones on screen.
+  Future<void> _loadHistory({int page = 1}) async {
     try {
-      final res = await _api.get('/deliveries/history?per_page=50');
-      finished.assignAll(
-        (res['data'] as List).map(
-          (e) => OrderModel.fromJson((e as Map).cast<String, dynamic>()),
-        ),
-      );
+      final res = await _api.get('/deliveries/history?per_page=20&page=$page');
+      final list = (res['data'] as List)
+          .map((e) => OrderModel.fromJson((e as Map).cast<String, dynamic>()))
+          .toList();
+      final fresh = list.map((o) => o.id).toSet();
+      finished.assignAll([
+        ...list,
+        ...finished.where((o) => !fresh.contains(o.id)),
+      ]);
+      if (page > historyPage.value.page || historyPage.value.page == 1) {
+        historyPage.value = PageInfo.fromJson(res['meta']);
+      }
     } catch (e) {
       _handleError(e, silent: true);
     }
@@ -521,9 +545,7 @@ class OrdersController extends GetxController {
   // ── Errors & sign-out ──────────────────────────────────────────────────────
   void _handleError(Object e, {bool silent = false}) {
     if (e is UnauthorizedException) {
-      if (_loggingOut) return;
-      logout(remote: false);
-      AppSnack.error('Signed out', 'Your session ended. Please sign in again.');
+      sessionEnded();
       return;
     }
     // Approval gate: working endpoints answer 403 until staff approve.
@@ -547,6 +569,13 @@ class OrdersController extends GetxController {
     if (silent) return;
     final msg = e is ApiException ? e.message : 'Something went wrong.';
     AppSnack.error('Something went wrong', msg);
+  }
+
+  /// The server no longer accepts this sign-in.
+  void sessionEnded() {
+    if (_loggingOut) return;
+    logout(remote: false);
+    AppSnack.error('Signed out', 'Your session ended. Please sign in again.');
   }
 
   Future<void> logout({bool remote = true}) async {
