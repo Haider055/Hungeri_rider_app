@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
@@ -7,13 +5,16 @@ import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import '../controllers/OrdersController.dart';
 import '../models/order_model.dart';
+import '../services/location_service.dart';
 import '../services/session_service.dart';
 import '../utils/app_colors.dart';
 import '../utils/app_routes.dart';
 import '../utils/app_text_styles.dart';
 import '../utils/money.dart';
 import '../utils/order_status_ui.dart';
+import '../widgets/fail_delivery_sheet.dart';
 import '../widgets/hungeri_logo.dart';
+import '../widgets/location_banner.dart';
 
 String _km(double km) => '${km < 10 ? km.toStringAsFixed(1) : km.round()} km';
 
@@ -57,7 +58,9 @@ enum _OrdersKind { incoming, active, history }
     );
   }
   return (
-    'Waiting for restaurant',
+    order.status == OrderStatus.pending
+        ? 'Waiting for restaurant to accept'
+        : 'Waiting for restaurant',
     Icons.hourglass_top_rounded,
     const Color(MyColors.textMute),
     null,
@@ -322,6 +325,7 @@ class _DashboardHeader extends StatelessWidget {
                 ? _OnlineToggleCard(controller: controller)
                 : _ApprovalCard(controller: controller),
           ),
+          LocationBanner(controller: controller),
           SizedBox(height: 14.h),
           Obx(
             () => _StatsRow(
@@ -376,6 +380,17 @@ class _OnlineToggleCard extends StatelessWidget {
   final OrdersController controller;
   const _OnlineToggleCard({required this.controller});
 
+  /// Going online starts sharing the location, so explain and ask first. The
+  /// rider can still work without it; the banner keeps offering to turn it on.
+  Future<void> _toggle() async {
+    if (!controller.isOnline.value &&
+        await LocationService.instance.needsPermission &&
+        await explainLocation()) {
+      await LocationService.instance.requestPermission();
+    }
+    await controller.toggleOnline();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Obx(() {
@@ -403,7 +418,7 @@ class _OnlineToggleCard extends StatelessWidget {
             Expanded(
               child: Text(
                 isOnline
-                    ? "You're online — Hungeri can assign you orders"
+                    ? "You're online — new orders show up below"
                     : "You're offline — go online to get new orders",
                 style: TextStyle(
                   fontSize: 12.5.sp,
@@ -416,7 +431,7 @@ class _OnlineToggleCard extends StatelessWidget {
               value: isOnline,
               onChanged: controller.isTogglingOnline.value
                   ? null
-                  : (_) => controller.toggleOnline(),
+                  : (_) => _toggle(),
               activeThumbColor: Colors.white,
               activeTrackColor: const Color(MyColors.online),
               inactiveThumbColor: Colors.white,
@@ -465,7 +480,11 @@ class _ApprovalCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  rejected ? 'Not approved' : 'Waiting for approval',
+                  controller.approvalLabel.value.isNotEmpty
+                      ? controller.approvalLabel.value
+                      : rejected
+                      ? 'Not approved'
+                      : 'Waiting for approval',
                   style: TextStyle(
                     fontSize: 13.sp,
                     fontWeight: FontWeight.w700,
@@ -677,33 +696,19 @@ class _OrdersList extends StatelessWidget {
                   kind: kind,
                   isOnline: controller.isOnline.value,
                   isApproved: controller.isApproved,
+                  whyEmpty: controller.offersMessage.value,
                 ),
               ),
             ],
           );
         }
 
-        // Offers stay visible but can't be taken while on a delivery.
-        final blocked =
-            kind == _OrdersKind.incoming &&
-            controller.offers.isNotEmpty &&
-            !controller.canTakeOffers.value;
-        final lead = blocked ? 1 : 0;
-
         return ListView.separated(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(16.w, 14.h, 16.w, 24.h),
-          itemCount: list.length + lead,
+          itemCount: list.length,
           separatorBuilder: (_, __) => SizedBox(height: 12.h),
-          itemBuilder: (_, index) {
-            if (index < lead) {
-              return _NoticeBanner(
-                text: controller.offersMessage.value.isNotEmpty
-                    ? controller.offersMessage.value
-                    : 'Finish your current delivery to take another.',
-              );
-            }
-            final i = index - lead;
+          itemBuilder: (_, i) {
             final (order, offer) = list[i];
             final key = offer != null ? 'offer-${offer.id}' : order.id;
             return _StaggeredEntry(
@@ -891,9 +896,10 @@ class _OrderCardState extends State<_OrderCard>
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       _isOffer ? const _OfferChip() : _StatusChip(order: order),
-                      if (offer?.endsAt != null) ...[
+                      // Usually not confirmed yet; the rider need not wait for it.
+                      if (_isOffer) ...[
                         SizedBox(height: 5.h),
-                        _OfferCountdown(endsAt: offer!.endsAt!),
+                        Text(orderStatusUi(order).chip, style: AppText.caption),
                       ] else if (timeRef != null) ...[
                         SizedBox(height: 5.h),
                         Text(_timeAgo(timeRef), style: AppText.caption),
@@ -1062,7 +1068,7 @@ class _OrderCardState extends State<_OrderCard>
                     order,
                     controller,
                   );
-                  return SizedBox(
+                  final button = SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
                       onPressed: busy || action == null ? null : action,
@@ -1088,6 +1094,21 @@ class _OrderCardState extends State<_OrderCard>
                         ),
                       ),
                     ),
+                  );
+                  if (!order.can.fail) return button;
+                  return Column(
+                    children: [
+                      button,
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => showFailDeliverySheet(order),
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(MyColors.error),
+                        ),
+                        child: const Text('Could not deliver'),
+                      ),
+                    ],
                   );
                 }),
               ],
@@ -1152,7 +1173,7 @@ Future<bool> confirmHandBack(OrderModel order) async {
         ],
       ),
       content: Text(
-        'Hand order #${order.code} back to Hungeri? Staff will assign someone else.',
+        'Hand order #${order.code} back to Hungeri? It will be offered to other riders, and you won\'t be offered it again.',
         textAlign: TextAlign.center,
       ),
       actionsAlignment: MainAxisAlignment.spaceEvenly,
@@ -1288,90 +1309,6 @@ class _BouncyButtonState extends State<_BouncyButton> {
   }
 }
 
-/// Time left to accept an offer (offer_ends_at). Drops expired offers.
-class _OfferCountdown extends StatefulWidget {
-  final DateTime endsAt;
-  const _OfferCountdown({required this.endsAt});
-
-  @override
-  State<_OfferCountdown> createState() => _OfferCountdownState();
-}
-
-class _OfferCountdownState extends State<_OfferCountdown> {
-  Timer? _tick;
-
-  Duration get _left => widget.endsAt.difference(DateTime.now());
-
-  @override
-  void initState() {
-    super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      if (_left <= Duration.zero) {
-        _tick?.cancel();
-        Get.find<OrdersController>().dropExpiredOffers();
-        return;
-      }
-      setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _tick?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final left = _left;
-    if (left <= Duration.zero) return Text('Ended', style: AppText.caption);
-    final m = left.inMinutes;
-    final s = (left.inSeconds % 60).toString().padLeft(2, '0');
-    final urgent = left.inSeconds < 60;
-    return Text(
-      'Ends in $m:$s',
-      style: AppText.caption.copyWith(
-        fontWeight: FontWeight.w700,
-        color: urgent ? const Color(MyColors.error) : null,
-      ),
-    );
-  }
-}
-
-class _NoticeBanner extends StatelessWidget {
-  final String text;
-  const _NoticeBanner({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    const color = Color(MyColors.warning);
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: 12.w, vertical: 10.h),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(12.r),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.info_outline_rounded, size: 16.sp, color: color),
-          SizedBox(width: 8.w),
-          Expanded(
-            child: Text(
-              text,
-              style: AppText.small.copyWith(
-                fontWeight: FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _OfferChip extends StatelessWidget {
   const _OfferChip();
 
@@ -1427,10 +1364,14 @@ class _EmptyOrders extends StatelessWidget {
   final _OrdersKind kind;
   final bool isOnline;
   final bool isApproved;
+
+  /// The server's reason there is nothing to take, if it gave one.
+  final String whyEmpty;
   const _EmptyOrders({
     required this.kind,
     required this.isOnline,
     required this.isApproved,
+    required this.whyEmpty,
   });
 
   (IconData, String, String) get _meta => switch (kind) {
@@ -1442,8 +1383,10 @@ class _EmptyOrders extends StatelessWidget {
     _OrdersKind.incoming => (
       Icons.inbox_rounded,
       'No new orders',
-      isOnline
-          ? "You're online — ready orders near you show up here."
+      whyEmpty.isNotEmpty
+          ? whyEmpty
+          : isOnline
+          ? "You're online — new orders near you show up here."
           : 'Go online from the toggle above to get new orders.',
     ),
     _OrdersKind.active => (

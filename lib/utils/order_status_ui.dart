@@ -6,6 +6,22 @@ import 'app_colors.dart';
 ({String chip, String banner, Color color, IconData icon}) orderStatusUi(
   OrderModel o,
 ) {
+  if (o.deliveryFailed) {
+    return (
+      chip: 'Not delivered',
+      banner: 'Could not be delivered',
+      color: const Color(MyColors.rejected),
+      icon: Icons.report_problem_outlined,
+    );
+  }
+  if (o.status == OrderStatus.rejected) {
+    return (
+      chip: 'Rejected',
+      banner: 'The restaurant turned it down — do not pick it up',
+      color: const Color(MyColors.rejected),
+      icon: Icons.cancel_outlined,
+    );
+  }
   if (o.status == OrderStatus.cancelled) {
     return (
       chip: 'Cancelled',
@@ -36,6 +52,14 @@ import 'app_colors.dart';
       banner: 'New delivery — accept or hand back',
       color: const Color(MyColors.incoming),
       icon: Icons.notifications_active_outlined,
+    );
+  }
+  if (o.status == OrderStatus.pending) {
+    return (
+      chip: 'Not confirmed',
+      banner: 'Waiting for the restaurant to accept',
+      color: const Color(MyColors.warning),
+      icon: Icons.hourglass_top_rounded,
     );
   }
   if (o.status == OrderStatus.ready) {

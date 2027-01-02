@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -152,6 +153,11 @@ class ApiService {
     } on HandshakeException catch (e) {
       debugPrint('[API] SSL error: $e');
       throw ApiException('SSL error.', statusCode: 0);
+    } on TimeoutException {
+      throw ApiException(
+        'The server took too long to answer. Please try again.',
+        statusCode: 0,
+      );
     } on FormatException {
       throw ApiException('Invalid server response.', statusCode: 0);
     } on ApiException {

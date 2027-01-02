@@ -1,22 +1,27 @@
 import '../utils/money.dart';
 
 /// Order status as the API reports it:
-/// accepted → preparing → ready → picked_up → delivered, or cancelled.
+/// pending → accepted → preparing → ready → picked_up → delivered, or rejected
+/// or cancelled. A rider can hold an order while it is still pending.
 enum OrderStatus {
+  pending,
   accepted,
   preparing,
   ready,
   pickedUp,
   delivered,
+  rejected,
   cancelled,
   unknown;
 
   static OrderStatus fromApi(String? s) => switch (s) {
+    'pending' => pending,
     'accepted' => accepted,
     'preparing' => preparing,
     'ready' => ready,
     'picked_up' => pickedUp,
     'delivered' => delivered,
+    'rejected' => rejected,
     'cancelled' => cancelled,
     _ => unknown,
   };
@@ -69,18 +74,53 @@ class OrderItemModel {
   );
 }
 
+/// Why a delivery could not be handed over, as POST /deliveries/{id}/failed
+/// takes it.
+enum FailReason {
+  customerRefused('customer_refused', 'Customer refused the order'),
+  customerUnreachable('customer_unreachable', 'Customer could not be reached'),
+  wrongAddress('wrong_address', 'Address wrong or not found'),
+  other('other', 'Something else');
+
+  const FailReason(this.api, this.label);
+  final String api;
+  final String label;
+
+  /// The server needs a note to go with "other".
+  bool get needsNote => this == other;
+}
+
+/// The reason an order ended early, in words.
+String? cancellationLabel(String? reason) => switch (reason) {
+  null || '' || 'other' => null,
+  'out_of_stock' => 'Items out of stock',
+  'too_busy' => 'Kitchen too busy',
+  'closing_soon' => 'Restaurant closing soon',
+  'cannot_deliver_there' => 'Outside delivery area',
+  'technical_issue' => 'Technical issue',
+  'customer_request' => 'Customer asked to cancel',
+  'no_rider' => 'No rider available',
+  'no_response' => 'Restaurant did not respond',
+  'customer_refused' => 'Customer refused the order',
+  'customer_unreachable' => 'Customer could not be reached',
+  'wrong_address' => 'Address wrong or not found',
+  _ => null,
+};
+
 /// Which actions the server currently allows on this delivery.
 class OrderActions {
   final bool accept;
   final bool decline;
   final bool pickUp;
   final bool deliver;
+  final bool fail;
 
   const OrderActions({
     this.accept = false,
     this.decline = false,
     this.pickUp = false,
     this.deliver = false,
+    this.fail = false,
   });
 
   factory OrderActions.fromJson(Map<String, dynamic>? j) => OrderActions(
@@ -88,6 +128,7 @@ class OrderActions {
     decline: j?['decline'] == true,
     pickUp: j?['pick_up'] == true,
     deliver: j?['deliver'] == true,
+    fail: j?['fail'] == true,
   );
 }
 
@@ -116,6 +157,7 @@ class OrderModel {
   final String currency;
   final String paymentMethod;
   final String paymentStatus;
+
   /// 0 when the order is already paid. Never fall back to [total].
   final double cashToCollect;
   final double total;
@@ -134,6 +176,11 @@ class OrderModel {
   final DateTime? pickedUpAt;
   final DateTime? deliveredAt;
   final DateTime? cancelledAt;
+
+  /// Picked up but never handed over. Its status is `cancelled`.
+  final bool deliveryFailed;
+  final String? cancellationReason;
+  final String? cancellationNote;
 
   final OrderActions can;
   final List<OrderItemModel> items;
@@ -171,6 +218,9 @@ class OrderModel {
     this.pickedUpAt,
     this.deliveredAt,
     this.cancelledAt,
+    this.deliveryFailed = false,
+    this.cancellationReason,
+    this.cancellationNote,
     required this.can,
     required this.items,
   });
@@ -211,6 +261,9 @@ class OrderModel {
       pickedUpAt: _date(j['picked_up_at']),
       deliveredAt: _date(j['delivered_at']),
       cancelledAt: _date(j['cancelled_at']),
+      deliveryFailed: j['delivery_failed'] == true,
+      cancellationReason: j['cancellation_reason'],
+      cancellationNote: j['cancellation_note'],
       can: OrderActions.fromJson((j['can'] as Map?)?.cast<String, dynamic>()),
       items:
           (j['items'] as List?)
@@ -242,16 +295,14 @@ class OrderModel {
   DateTime get sortTime => assignedAt ?? promisedAt ?? DateTime(2000);
 }
 
-/// An order offered to every free rider in the city once the restaurant
-/// accepts it (GET /rider/offers). The first rider to accept takes it; the
+/// An order offered to every free rider in the city as soon as it is placed
+/// (GET /rider/offers), often before the restaurant has answered. It has no
+/// deadline: it stays until someone takes it or the order ends. The first rider to accept takes it; the
 /// rest get a refusal. Customer name and phone are withheld until accepted.
 class OfferModel {
   /// The order id; /offers/{id}/accept and /skip take it.
   final String id;
   final OrderModel order;
-
-  /// `offer_ends_at`: the deadline to accept.
-  final DateTime? endsAt;
 
   /// Null until the rider has sent a location.
   final double? toPickupKm;
@@ -260,7 +311,6 @@ class OfferModel {
   const OfferModel({
     required this.id,
     required this.order,
-    this.endsAt,
     this.toPickupKm,
     this.deliveryKm,
   });
@@ -274,11 +324,8 @@ class OfferModel {
     return OfferModel(
       id: j['id'].toString(),
       order: OrderModel.fromJson(orderJson),
-      endsAt: _date(j['offer_ends_at'] ?? j['expires_at']),
       toPickupKm: _doubleOrNull(j['to_pickup_km']),
       deliveryKm: _doubleOrNull(j['delivery_km']),
     );
   }
-
-  bool get isExpired => endsAt != null && !endsAt!.isAfter(DateTime.now());
 }

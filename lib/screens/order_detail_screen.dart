@@ -9,6 +9,7 @@ import '../utils/app_colors.dart';
 import '../utils/app_text_styles.dart';
 import '../utils/money.dart';
 import '../utils/order_status_ui.dart';
+import '../widgets/fail_delivery_sheet.dart';
 import '../widgets/hungeri_logo.dart';
 import 'dashboard_screen.dart' show confirmHandBack;
 import '../utils/app_snackbar.dart';
@@ -33,6 +34,15 @@ Future<void> _openMap(double lat, double lng) async {
   }
 }
 
+/// "Customer refused the order. Gate was locked", or null while it is going.
+String? _whyEnded(OrderModel o) {
+  final parts = [
+    ?cancellationLabel(o.cancellationReason),
+    if (o.cancellationNote?.isNotEmpty == true) o.cancellationNote!,
+  ];
+  return parts.isEmpty ? null : parts.join('. ');
+}
+
 class OrderDetailScreen extends StatefulWidget {
   const OrderDetailScreen({super.key});
 
@@ -51,11 +61,21 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     super.initState();
     controller.loadOne(orderId);
     // Staff reassigned it (or it was handed back) while open: close the screen.
-    _watch = ever(controller.orders, (_) {
+    _watch = ever(controller.orders, (_) async {
       final present = controller.byId(orderId) != null;
       if (present) _seen = true;
       if (_seen && !present && mounted) {
         _seen = false;
+        // It also leaves the list when it is cancelled. That one is still ours,
+        // so show how it ended instead of closing the screen.
+        if (!controller.busy.contains(orderId)) {
+          await controller.loadOne(orderId);
+          if (!mounted) return;
+          if (controller.byId(orderId) != null) {
+            _seen = true;
+            return;
+          }
+        }
         // Not Get.back(): with a snackbar showing it only closes the snackbar.
         Navigator.of(context).pop();
         // busy means the rider handed it back themselves; that has its own toast.
@@ -115,6 +135,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               padding: EdgeInsets.fromLTRB(16.w, 12.h, 16.w, 20.h),
               children: [
                 _StatusBanner(order: order),
+                if (_whyEnded(order) case final why?) ...[
+                  SizedBox(height: 12.h),
+                  _InfoRow(icon: Icons.info_outline_rounded, label: why),
+                ],
                 if (order.scheduledFor != null) ...[
                   SizedBox(height: 12.h),
                   _InfoRow(
@@ -241,7 +265,14 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                         ('Ready', order.readyAt),
                         ('Picked up', order.pickedUpAt),
                         ('Delivered', order.deliveredAt),
-                        ('Cancelled', order.cancelledAt),
+                        (
+                          order.deliveryFailed
+                              ? 'Not delivered'
+                              : order.status == OrderStatus.rejected
+                              ? 'Rejected'
+                              : 'Cancelled',
+                          order.cancelledAt,
+                        ),
                       ])
                         if (at != null)
                           Padding(
@@ -667,7 +698,9 @@ class _StatusAdvanceBar extends StatelessWidget {
             () => controller.markPickedUp(order.id),
           )
         : (
-            'Waiting for restaurant to mark ready',
+            order.status == OrderStatus.pending
+                ? 'Waiting for restaurant to accept'
+                : 'Waiting for restaurant to mark ready',
             Icons.hourglass_top_rounded,
             const Color(MyColors.textMute),
             null,
@@ -688,6 +721,21 @@ class _StatusAdvanceBar extends StatelessWidget {
                 ),
               ),
               child: const Text('Hand back'),
+            ),
+            SizedBox(width: 12.w),
+          ],
+          if (order.can.fail) ...[
+            OutlinedButton(
+              onPressed: busy ? null : () => showFailDeliverySheet(order),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(MyColors.error),
+                side: const BorderSide(color: Color(MyColors.error)),
+                padding: EdgeInsets.symmetric(vertical: 13.h, horizontal: 14.w),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12.r),
+                ),
+              ),
+              child: const Text('Could not deliver'),
             ),
             SizedBox(width: 12.w),
           ],

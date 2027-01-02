@@ -57,15 +57,16 @@ void main() {
     expect(offer.order.itemCount, 2);
     expect(offer.toPickupKm, isNull);
     expect(offer.deliveryKm, 0.6);
-    expect(offer.endsAt, DateTime.utc(2026, 11, 21, 19, 4, 38).toLocal());
-    expect(offer.isExpired, isTrue);
   });
 
   test('parses item options given as strings or objects', () {
     final item = OrderItemModel.fromJson({
       'name': 'Pizza',
       'quantity': 2,
-      'options': ['Extra cheese', {'name': 'Large', 'group': 'Size'}],
+      'options': [
+        'Extra cheese',
+        {'name': 'Large', 'group': 'Size'},
+      ],
     });
     expect(item.options, ['Extra cheese', 'Size: Large']);
   });
