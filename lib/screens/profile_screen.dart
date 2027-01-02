@@ -8,6 +8,7 @@ import '../utils/Commons.dart';
 import '../utils/app_colors.dart';
 import '../utils/app_snackbar.dart';
 import '../utils/app_text_styles.dart';
+import '../widgets/delete_account_sheet.dart';
 import '../widgets/info_card.dart';
 import '../widgets/user_avatar.dart';
 
@@ -152,6 +153,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (problem != null) _report(problem, '');
   }
 
+  Future<void> _deleteAccount() => showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: const Color(MyColors.surface),
+    builder: (_) => DeleteAccountSheet(
+      loadDebts: controller.debts,
+      onDelete: controller.deleteAccount,
+    ),
+  );
+
   Widget _field(
     TextEditingController c,
     String label, {
@@ -256,6 +267,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
               foregroundColor: const Color(MyColors.error),
             ),
             child: const Text('Sign out of all devices'),
+          ),
+          TextButton(
+            onPressed: busy ? null : _deleteAccount,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(MyColors.error),
+            ),
+            child: const Text('Delete account'),
           ),
         ],
       );
