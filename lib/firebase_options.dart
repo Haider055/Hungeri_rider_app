@@ -51,7 +51,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyD1GurC35X7X6mBAek_qedn6uItuGRQYs4',
-    appId: '1:229652419487:android:7fe7411d57537ccc4d63aa',
+    appId: '1:229652419487:android:64a9a821092973924d63aa',
     messagingSenderId: '229652419487',
     projectId: 'hungeri-e36ff',
     storageBucket: 'hungeri-e36ff.firebasestorage.app',
@@ -59,14 +59,14 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'AIzaSyDxe3TlpCLDHEvvYaTKGWlMJMDnprUzjkQ',
-    appId: '1:229652419487:ios:af7567cd0ce098fa4d63aa',
+    appId: '1:229652419487:ios:3b9ac26cf5163e944d63aa',
     messagingSenderId: '229652419487',
     projectId: 'hungeri-e36ff',
     storageBucket: 'hungeri-e36ff.firebasestorage.app',
     androidClientId:
         '229652419487-3k3f8tot1snie9n3spfu42d87ugrlebh.apps.googleusercontent.com',
     iosClientId:
-        '229652419487-varcucg4joeesorkqo0u6gv0p31cfgnl.apps.googleusercontent.com',
-    iosBundleId: 'com.example.hungeriRiderApp',
+        '229652419487-d96cu2cvn04477u0c41o6noslkcd4dhi.apps.googleusercontent.com',
+    iosBundleId: 'com.devstine.hungeri-rider',
   );
 }
